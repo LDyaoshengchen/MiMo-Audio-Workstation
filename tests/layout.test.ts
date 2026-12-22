@@ -695,6 +695,104 @@ describe("Tidy & Pipeline Tree Layout Algorithm (生产算法真实测试)", () 
     expect(pos.get("art_b")).toEqual({ x: artStartX + colStep, y: 80 });
     expect(pos.get("art_c")).toEqual({ x: artStartX + colStep * 2, y: 80 });
   });
+
+  it("should layout multiple batch generators and their batch artifacts with correct vertical spacing", () => {
+    const audioMerge: any = {
+      id: "merge",
+      type: "audioMerge",
+      width: 340,
+      height: 220,
+      originalX: 80,
+      originalY: 80
+    };
+
+    const gen1: any = {
+      id: "gen1",
+      type: "batchVoiceClone",
+      width: 660,
+      height: 555,
+      originalX: 480,
+      originalY: 80,
+      batchRows: [{ id: "r1" }, { id: "r2" }, { id: "r3" }, { id: "r4" }, { id: "r5" }]
+    };
+
+    const gen2: any = {
+      id: "gen2",
+      type: "batchVoiceClone",
+      width: 660,
+      height: 555,
+      originalX: 480,
+      originalY: 700,
+      batchRows: [{ id: "r1" }, { id: "r2" }, { id: "r3" }, { id: "r4" }, { id: "r5" }]
+    };
+
+    const gen1Arts: any[] = [1, 2, 3, 4, 5].map((i) => ({
+      id: `gen1_art${i}`,
+      type: "batchArtifact",
+      width: 440,
+      height: 440,
+      originalX: 1200 + (i % 3) * 500,
+      originalY: 80 + Math.floor(i / 3) * 500,
+      title: `句段 ${i}`,
+      batchRowId: `r${i}`
+    }));
+
+    const gen2Arts: any[] = [1, 2, 3, 4, 5].map((i) => ({
+      id: `gen2_art${i}`,
+      type: "batchArtifact",
+      width: 440,
+      height: 440,
+      originalX: 1200 + (i % 3) * 500,
+      originalY: 700 + Math.floor(i / 3) * 500,
+      title: `句段 ${i}`,
+      batchRowId: `r${i}`
+    }));
+
+    const nodes = [audioMerge, gen1, gen2, ...gen1Arts, ...gen2Arts];
+    const edges = [
+      { source: "merge", target: "gen1", targetHandle: "voice" },
+      { source: "merge", target: "gen2", targetHandle: "voice" },
+      ...gen1Arts.map((a) => ({ source: "gen1", target: a.id, targetHandle: "artifact" })),
+      ...gen2Arts.map((a) => ({ source: "gen2", target: a.id, targetHandle: "artifact" }))
+    ];
+
+    const pos = computeSmartDagLayout(nodes, edges, 80, 80);
+
+    expect(pos.get("gen1")).toEqual({ x: 480, y: 80 });
+    expect(pos.get("gen1_art1")).toEqual({ x: 1200, y: 80 });
+    expect(pos.get("gen1_art4")).toEqual({ x: 1200, y: 580 });
+    expect(pos.get("gen1_art5")).toEqual({ x: 1700, y: 580 });
+
+    // Gen 2 must be placed strictly below Gen 1's artifacts with at least 160px branchGap
+    expect(pos.get("gen2")).toEqual({ x: 480, y: 1180 });
+    expect(pos.get("gen2_art1")).toEqual({ x: 1200, y: 1180 });
+    expect(pos.get("gen2_art2")).toEqual({ x: 1700, y: 1180 });
+
+    // When NEITHER generator has generated any artifacts yet:
+    // Layout must still pre-reserve the grid height based on batchRows length (5 rows = 2 artifact rows = 940px)
+    const nodesNoArts = [audioMerge, gen1, gen2];
+    const edgesNoArts = [
+      { source: "merge", target: "gen1", targetHandle: "voice" },
+      { source: "merge", target: "gen2", targetHandle: "voice" }
+    ];
+    const posEmpty = computeSmartDagLayout(nodesNoArts, edgesNoArts, 80, 80);
+    expect(posEmpty.get("gen1")).toEqual({ x: 480, y: 80 });
+    expect(posEmpty.get("gen2")).toEqual({ x: 480, y: 1180 });
+
+    // Dynamic row height test: if an artifact card in row 0 is taller (e.g. 520px due to multiple takes)
+    const tallArtNodes = [
+      audioMerge,
+      gen1,
+      { ...gen1Arts[0], height: 520 },
+      ...gen1Arts.slice(1)
+    ];
+    const posTall = computeSmartDagLayout(tallArtNodes, [
+      { source: "merge", target: "gen1", targetHandle: "voice" },
+      ...gen1Arts.map((a) => ({ source: "gen1", target: a.id, targetHandle: "artifact" }))
+    ], 80, 80);
+    // Row 1 start Y must be 80 + 520 + 60 = 660, maintaining at least 60px gap!
+    expect(posTall.get("gen1_art4")?.y).toBe(660);
+  });
 });
 
 

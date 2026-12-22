@@ -81,10 +81,12 @@ export function RoleVoiceLibrary({ nodeId, data, label = "角色音色库", draf
   const [draggingAudio, setDraggingAudio] = useState(false);
   const [expandedAssets, setExpandedAssets] = useState<string[]>([]);
   const formId = useId();
+  const [prefsReady, setPrefsReady] = useState(false);
   useEffect(() => {
+    if (!prefsReady) return;
     try { globalThis.localStorage?.setItem(VOICE_LIBRARY_PREFS_KEY, JSON.stringify({ query, groupFilter, favoriteOnly, languageFilter, genderFilter, groupSort, collapsedGroupIds } satisfies LibraryPrefs)); }
     catch { /* Preferences remain usable for the current session if storage is unavailable. */ }
-  }, [query, groupFilter, favoriteOnly, languageFilter, genderFilter, groupSort, collapsedGroupIds]);
+  }, [prefsReady, query, groupFilter, favoriteOnly, languageFilter, genderFilter, groupSort, collapsedGroupIds]);
   const editableGroups = groups.filter(group => !group.builtIn);
   const filteredAssets = assets.filter(asset => {
     const searchable = `${asset.name} ${asset.description} ${asset.naturalControl} ${asset.voiceId} ${asset.subtitle || ""} ${asset.audio?.fileName || ""}`.toLowerCase();
@@ -182,6 +184,7 @@ export function RoleVoiceLibrary({ nodeId, data, label = "角色音色库", draf
         setGroups(nextGroups);
         if (collapseAll) {
           const savedCollapsed = readLibraryPrefs().collapsedGroupIds;
+          setPrefsReady(true);
           setCollapsedGroupIds(savedCollapsed || ["unassigned", ...nextGroups.map(group => group.id)]);
         }
       }

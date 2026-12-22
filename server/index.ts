@@ -9,6 +9,7 @@ import multer from "multer";
 import { exec, execFile } from "node:child_process";
 import JSZip from "jszip";
 import { fileURLToPath } from "node:url";
+import { offloadBoardAudio } from "../shared/boardAudio.js";
 import { normalizeVolcengineOptions, type VolcengineOptions } from "../shared/volcengine.js";
 import { runVolcengineTool } from "./providers/volcengineTools.js";
 import { runMiniMaxTool } from "./providers/minimaxTools.js";
@@ -343,6 +344,9 @@ app.use(
     credentials: true
   })
 );
+// Legacy clients and bundled imports can still send embedded audio.
+app.put("/api/workspaces/:id", express.json({ limit: "128mb" }));
+app.post(["/api/workspaces", "/api/workspaces/import", "/api/board-audio"], express.json({ limit: "128mb" }));
 app.use(express.json({ limit: "50mb" }));
 app.use(express.urlencoded({ extended: true, limit: "50mb" }));
 
@@ -1336,53 +1340,7 @@ app.post("/api/workspaces/:id/optimize", async (req, res, next) => {
 
     const audiosDir = getAudiosDir();
     await mkdir(audiosDir, { recursive: true });
-    let optimizedCount = 0;
-
-    if (workspace.type === "board") {
-      for (const node of (workspace.nodes as any[])) {
-        if (node && node.type === "batchArtifact" && Array.isArray(node.data?.batchArtifacts)) {
-          for (const item of node.data.batchArtifacts) {
-            if (item && item.audioDataUrl && typeof item.audioDataUrl === "string" && item.audioDataUrl.startsWith("data:")) {
-              const base64 = item.audioDataUrl.split(",")[1];
-              if (base64) {
-                try {
-                  item.audioDataUrl = await storeBatchAudio(audiosDir, base64, item.fileName);
-                  optimizedCount++;
-                } catch {}
-              }
-            }
-          }
-        }
-        if (node && node.type === "integratedStudio" && Array.isArray(node.data?.batchRows)) {
-          for (const row of node.data.batchRows) {
-            for (const art of row?.artifacts || []) {
-              if (art && art.audioDataUrl && typeof art.audioDataUrl === "string" && art.audioDataUrl.startsWith("data:")) {
-                const base64 = art.audioDataUrl.split(",")[1];
-                if (base64) {
-                  try {
-                    art.audioDataUrl = await storeBatchAudio(audiosDir, base64, art.fileName);
-                    optimizedCount++;
-                  } catch {}
-                }
-              }
-            }
-          }
-        }
-        if (node && node.type === "artifact" && node.data?.artifact?.audioDataUrl?.startsWith("data:")) {
-          const base64 = node.data.artifact.audioDataUrl.split(",")[1];
-          if (base64) {
-            const nodeTitle = node.data?.title || node.data?.artifact?.title || "产物";
-            const fname = node.data.artifact.fileName || buildCleanAudioCacheFileName(nodeTitle, "产物", node.id, node.data.artifact.fileName, workspace.name);
-            node.data.artifact.fileName = fname;
-            try {
-              await writeFile(path.join(audiosDir, fname), Buffer.from(base64, "base64"));
-              optimizedCount++;
-              node.data.artifact.audioDataUrl = `/api/audio-cache/${encodeURIComponent(fname)}`;
-            } catch {}
-          }
-        }
-      }
-    }
+    const optimizedCount = await offloadWorkspaceAudiosToDisk(workspace);
 
     workspace.updatedAt = new Date().toISOString();
     await writeWorkspaceStore(store);
@@ -1396,6 +1354,14 @@ app.post("/api/workspaces/:id/optimize", async (req, res, next) => {
   } catch (error) {
     next(error);
   }
+});
+
+app.post("/api/board-audio", async (req, res, next) => {
+  try {
+    const directory = getAudiosDir();
+    await mkdir(directory, { recursive: true });
+    res.json({ url: await storeBoardAudio(directory, req.body?.source, req.body?.name) });
+  } catch (error) { next(error); }
 });
 
 app.get("/api/audio-cache/:fileName", (req, res) => {
@@ -3789,146 +3755,22 @@ async function storeBatchAudio(directory: string, base64: string, displayName: u
   return `/api/audio-cache/${key}`;
 }
 
-async function offloadWorkspaceAudiosToDisk(workspace: any): Promise<void> {
-  if (!workspace || workspace.type !== "board" || !Array.isArray(workspace.nodes)) return;
-  const audiosDir = getAudiosDir();
-  await mkdir(audiosDir, { recursive: true });
-
-  for (const node of workspace.nodes) {
-    if (!node || !node.data) continue;
-    // 1. batchArtifact
-    if (node.type === "batchArtifact" && Array.isArray(node.data.batchArtifacts)) {
-      for (const item of node.data.batchArtifacts) {
-        if (item && typeof item.audioDataUrl === "string" && item.audioDataUrl.startsWith("data:")) {
-          const base64 = item.audioDataUrl.split(",")[1];
-          if (base64) {
-            try {
-              item.audioDataUrl = await storeBatchAudio(audiosDir, base64, item.fileName);
-            } catch {}
-          }
-        }
-      }
-    }
-    // 2. integratedStudio
-    if (node.type === "integratedStudio" && Array.isArray(node.data.batchRows)) {
-      for (const row of node.data.batchRows) {
-        for (const art of row?.artifacts || []) {
-          if (art && typeof art.audioDataUrl === "string" && art.audioDataUrl.startsWith("data:")) {
-            const base64 = art.audioDataUrl.split(",")[1];
-            if (base64) {
-              try {
-                art.audioDataUrl = await storeBatchAudio(audiosDir, base64, art.fileName);
-              } catch {}
-            }
-          }
-        }
-      }
-    }
-    // 3. artifact
-    if (node.type === "artifact" && node.data?.artifact && typeof node.data.artifact.audioDataUrl === "string" && node.data.artifact.audioDataUrl.startsWith("data:")) {
-      const base64 = node.data.artifact.audioDataUrl.split(",")[1];
-      if (base64) {
-        const nodeTitle = node.data?.title || node.data?.artifact?.title || "产物";
-        const fname = node.data.artifact.fileName || buildCleanAudioCacheFileName(nodeTitle, "产物", node.id, node.data.artifact.fileName, workspace.name);
-        node.data.artifact.fileName = fname;
-        const filePath = path.join(audiosDir, fname);
-        if (!fs.existsSync(filePath)) {
-          try {
-            await writeFile(filePath, Buffer.from(base64, "base64"));
-          } catch {}
-        }
-        node.data.artifact.audioDataUrl = `/api/audio-cache/${encodeURIComponent(fname)}`;
-      }
-    }
-    // 4. referenceAudio / audio
-    if (node.data?.audio && typeof node.data.audio.dataUrl === "string" && node.data.audio.dataUrl.startsWith("data:")) {
-      const base64 = node.data.audio.dataUrl.split(",")[1];
-      if (base64) {
-        const nodeTitle = node.data?.title || node.data?.audio?.name || "参考音频";
-        const fname = node.data.audio.name || buildCleanAudioCacheFileName(nodeTitle, "参考音频", node.id, node.data.audio?.name, workspace.name);
-        node.data.audio.name = fname;
-        const filePath = path.join(audiosDir, fname);
-        if (!fs.existsSync(filePath)) {
-          try {
-            await writeFile(filePath, Buffer.from(base64, "base64"));
-          } catch {}
-        }
-        node.data.audio.dataUrl = `/api/audio-cache/${encodeURIComponent(fname)}`;
-      }
-    }
-    // 4.1 audioAssets in referenceAudio
-    if (Array.isArray(node.data?.audioAssets)) {
-      for (const asset of node.data.audioAssets) {
-        if (asset && typeof asset.dataUrl === "string" && asset.dataUrl.startsWith("data:")) {
-          const base64 = asset.dataUrl.split(",")[1];
-          if (base64) {
-            const fname = asset.fileName || buildCleanAudioCacheFileName(node.data?.title || "参考音频", "参考音频", node.id, asset.fileName, workspace.name);
-            asset.fileName = fname;
-            const filePath = path.join(audiosDir, fname);
-            if (!fs.existsSync(filePath)) {
-              try {
-                await writeFile(filePath, Buffer.from(base64, "base64"));
-              } catch {}
-            }
-            asset.dataUrl = `/api/audio-cache/${encodeURIComponent(fname)}`;
-          }
-        }
-      }
-    }
-    // 4.2 node audioDataUrl
-    if (typeof node.data?.audioDataUrl === "string" && node.data.audioDataUrl.startsWith("data:")) {
-      const base64 = node.data.audioDataUrl.split(",")[1];
-      if (base64) {
-        const fname = buildCleanAudioCacheFileName(node.data?.title || "音频", "节点音频", node.id, undefined, workspace.name);
-        const filePath = path.join(audiosDir, fname);
-        if (!fs.existsSync(filePath)) {
-          try {
-            await writeFile(filePath, Buffer.from(base64, "base64"));
-          } catch {}
-        }
-        node.data.audioDataUrl = `/api/audio-cache/${encodeURIComponent(fname)}`;
-      }
-    }
-    // 4.3 batchRows refAudioUrl
-    if (Array.isArray(node.data?.batchRows)) {
-      for (const row of node.data.batchRows) {
-        if (row && typeof row.refAudioUrl === "string" && row.refAudioUrl.startsWith("data:")) {
-          const base64 = row.refAudioUrl.split(",")[1];
-          if (base64) {
-            const fname = row.refAudioName || buildCleanAudioCacheFileName(row.title || "参考音频", "参考音频", row.id, row.refAudioName, workspace.name);
-            row.refAudioName = fname;
-            const filePath = path.join(audiosDir, fname);
-            if (!fs.existsSync(filePath)) {
-              try {
-                await writeFile(filePath, Buffer.from(base64, "base64"));
-              } catch {}
-            }
-            row.refAudioUrl = `/api/audio-cache/${encodeURIComponent(fname)}`;
-          }
-        }
-      }
-    }
+async function storeBoardAudio(directory: string, source: unknown, name: unknown) {
+  const prefix = typeof source === "string" && /^data:(?:audio\/([\w.+-]+)|application\/octet-stream)?;base64,/i.exec(source);
+  const base64 = prefix ? (source as string).slice(prefix[0].length) : "";
+  if (!prefix || base64.length < 2 || base64.length % 4 === 1 || /[^A-Za-z0-9+/=]/.test(base64) || /=.+[^=]|=[^=]|===/.test(base64)) {
+    throw Object.assign(new Error("无效的音频数据"), { status: 400 });
   }
+  const format = prefix[1]?.toLowerCase();
+  const extension = format === "mpeg" ? "mp3" : format === "x-wav" ? "wav" : format;
+  return storeBatchAudio(directory, base64, extension && /^(wav|mp3|ogg|opus|flac|m4a|aac|webm|mp4)$/.test(extension) ? "audio." + extension : name);
+}
 
-  // 5. stashItems
-  if (Array.isArray(workspace.stashItems)) {
-    for (const stash of workspace.stashItems) {
-      if (stash && typeof stash.audioDataUrl === "string" && stash.audioDataUrl.startsWith("data:")) {
-        const base64 = stash.audioDataUrl.split(",")[1];
-        if (base64) {
-          const fname = stash.fileName || buildCleanAudioCacheFileName(stash.sourceNodeName || stash.title || stash.name, "暂存音频", stash.id, stash.fileName, workspace.name);
-          stash.fileName = fname;
-          const filePath = path.join(audiosDir, fname);
-          if (!fs.existsSync(filePath)) {
-            try {
-              await writeFile(filePath, Buffer.from(base64, "base64"));
-            } catch {}
-          }
-          stash.audioDataUrl = `/api/audio-cache/${encodeURIComponent(fname)}`;
-        }
-      }
-    }
-  }
+async function offloadWorkspaceAudiosToDisk(workspace: any): Promise<number> {
+  if (workspace?.type !== "board") return 0;
+  const directory = getAudiosDir();
+  await mkdir(directory, { recursive: true });
+  return offloadBoardAudio(workspace, (source, name) => storeBoardAudio(directory, source, name));
 }
 
 async function readWorkspaceStore(): Promise<WorkspaceStore> {

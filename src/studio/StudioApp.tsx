@@ -27,6 +27,7 @@ import { FileDown, AlertTriangle, X, CheckCircle2 } from "lucide-react";
 import { NodeSearchModal } from "../components/dialogs/NodeSearchModal";
 import { SaveAsModal } from "../components/dialogs/SaveAsModal";
 import { SaveAsTemplateModal } from "../components/dialogs/SaveAsTemplateModal";
+import { createBoardUploader } from "../utils/boardAudioUpload";
 import { WorkspaceSaveQueue } from "../utils/workspaceSaveQueue";
 import { ZipExportProgress } from "../components/ZipExportProgress";
 import { getDownstreamNodeIds } from "../utils/layout";
@@ -326,40 +327,17 @@ export function StudioApp() {
   const [isSaving, setIsSaving] = useState(false);
   const [saveError, setSaveError] = useState("");
   const workspaceSaveQueue = useRef(new WorkspaceSaveQueue());
-  const savedBatchAudio = useRef(new WeakMap<object, Map<string, string>>());
-
-  function batchAudioEntries(nodes: unknown) {
-    if (!Array.isArray(nodes)) return [];
-    return (nodes as StudioNode[]).flatMap(node => [
-      ...(node.data.batchArtifacts ?? []),
-      ...(node.data.batchRows ?? []).flatMap(row => row.artifacts ?? [])
-    ]);
-  }
+  const [uploadBoardAudio] = useState(createBoardUploader);
 
   async function sendWorkspaceSnapshot(id: string, body: Record<string, unknown>) {
-    const liveEntries = new Map(batchAudioEntries(body.nodes).map(entry => [entry.id, entry]));
     return workspaceSaveQueue.current.save(id, body, async snapshot => {
-      const entries = batchAudioEntries(snapshot.nodes);
-      for (const entry of entries) {
-        const live = liveEntries.get(entry.id);
-        const cached = live && savedBatchAudio.current.get(live)?.get(entry.audioDataUrl);
-        if (cached) entry.audioDataUrl = cached;
-      }
+      const payload = await uploadBoardAudio(snapshot);
       const response = await fetch(`/api/workspaces/${id}`, {
-        method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(snapshot)
+        method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload)
       });
+      if (response.status === 413) throw new Error("画板数据过大，请导出未保存备份并拆分画板。");
       const saved = await response.json() as WorkspacePayload & { error?: string };
-      if (!response.ok) throw new Error(saved.error || `保存失败：HTTP ${response.status}`);
-      if (saved.type === "board") {
-        const urls = new Map(batchAudioEntries(saved.nodes).map(entry => [entry.id, entry.audioDataUrl]));
-        for (const entry of entries) {
-          const live = liveEntries.get(entry.id);
-          const url = urls.get(entry.id);
-          if (live && entry.audioDataUrl.startsWith("data:") && url?.startsWith("/api/audio-cache/")) {
-            savedBatchAudio.current.set(live, new Map([[entry.audioDataUrl, url]]));
-          }
-        }
-      }
+      if (!response.ok) throw new Error(saved.error || "画板保存失败 HTTP " + response.status);
       return saved;
     });
   }
@@ -2074,6 +2052,12 @@ export function StudioApp() {
       try {
         const text = await file.text();
         const rawData = JSON.parse(text);
+        if (Array.isArray(rawData?.workspaces)) {
+          for (const [index, item] of rawData.workspaces.entries()) {
+            if (item?.type === "board") rawData.workspaces[index] = await uploadBoardAudio(item);
+          }
+          if (rawData.format === "mimo-unsaved-backup") delete rawData.failedSnapshots;
+        } else if (rawData?.nodes) Object.assign(rawData, await uploadBoardAudio(rawData));
         const res = await fetch("/api/workspaces/import", {
           method: "POST",
           headers: { "Content-Type": "application/json" },

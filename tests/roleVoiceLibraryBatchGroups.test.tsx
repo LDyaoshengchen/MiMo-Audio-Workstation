@@ -1,10 +1,15 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import { RoleVoiceLibrary } from "../src/components/studio/RoleVoiceLibrary";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+// Each test starts with a new library, independent of the preceding filters and groups.
+beforeEach(() => {
+  globalThis.localStorage?.removeItem("mimo-role-voice-library-prefs");
+});
 
 it("keeps favorite and delete on the title row, playback below, and moves selected assets together", async () => {
   let assets: any[] = [

@@ -49,3 +49,27 @@ it("keeps a running job's minimum sequence when earlier or latest outputs have b
   const created = createArtifactNode(nodes[0], { fileName: "x.wav", audioDataUrl: "data:audio/wav;base64,AAAA", elapsedMs: 1 }, undefined, 0, nodes, edges("one"), 12);
   expect(created.data.seqIndex).toBe(12); expect(created.position).toEqual({ x: 900, y: 80 });
 });
+
+it("does not leak artifacts into an incomplete row belonging to another generator", () => {
+  // Gen 1 at y=80 has 5 batch artifacts (Row 0 has 3 cols, Row 1 has 2 cols, col 2 is physically empty)
+  const gen1: StudioNode = { id: "gen1", type: "batchVoiceClone", position: { x: 80, y: 80 }, measured: { width: 660, height: 555 }, data: { title: "Gen1" } };
+  const gen1Artifacts: StudioNode[] = [
+    { id: "g1_1", type: "batchArtifact", position: { x: 800, y: 80 }, measured: { width: 440, height: 440 }, data: { title: "句段 1" } },
+    { id: "g1_2", type: "batchArtifact", position: { x: 1300, y: 80 }, measured: { width: 440, height: 440 }, data: { title: "句段 2" } },
+    { id: "g1_3", type: "batchArtifact", position: { x: 1800, y: 80 }, measured: { width: 440, height: 440 }, data: { title: "句段 3" } },
+    { id: "g1_4", type: "batchArtifact", position: { x: 800, y: 580 }, measured: { width: 440, height: 440 }, data: { title: "句段 4" } },
+    { id: "g1_5", type: "batchArtifact", position: { x: 1300, y: 580 }, measured: { width: 440, height: 440 }, data: { title: "句段 5" } },
+  ];
+  const gen1Edges: StudioEdge[] = gen1Artifacts.map(a => ({ id: `e-${a.id}`, source: "gen1", target: a.id, targetHandle: "artifact" }));
+
+  // Gen 2 is vertically below Gen 1 (e.g. at y=580)
+  const gen2: StudioNode = { id: "gen2", type: "batchVoiceClone", position: { x: 80, y: 580 }, measured: { width: 660, height: 555 }, data: { title: "Gen2" } };
+
+  const allNodes = [gen1, gen2, ...gen1Artifacts];
+  const allEdges = [...gen1Edges];
+
+  // Gen 2 places its first artifact: it must NOT choose (1800, 580) which is Gen 1's Row 1 Col 2!
+  // Instead, it must start on a clean row below Gen 1's artifacts (e.g. at y=1080)
+  const gen2Art1Pos = findArtifactPosition(gen2, allNodes, allEdges, "batchArtifact");
+  expect(gen2Art1Pos).toEqual({ x: 800, y: 1080 });
+});

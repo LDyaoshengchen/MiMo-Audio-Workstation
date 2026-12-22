@@ -1,13 +1,18 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import type { NodeData } from "../src/types/studio";
 import { RoleVoiceLibrary } from "../src/components/studio/RoleVoiceLibrary";
 import { OFFICIAL_MIMO_PRESET_VOICES } from "../src/studio/mimoPresetVoices";
 import { resolveCloneInputs } from "../src/studio/graph";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+// Each test starts with a new library, independent of the preceding filters and groups.
+beforeEach(() => {
+  globalThis.localStorage?.removeItem("mimo-role-voice-library-prefs");
+});
 
 it("lists official MiMo voices in a protected group and applies preset mode to compatible nodes", async () => {
   const response = (value: unknown) => ({ ok: true, json: async () => value }) as Response;

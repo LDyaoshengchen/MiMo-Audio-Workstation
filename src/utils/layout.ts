@@ -167,20 +167,34 @@ export function computeSmartDagLayout(
 
   const getNodeW = (n: LayoutNodeInput): number => {
     if (n.width && n.width > 50) return n.width;
-    if (n.type === "batchVoiceDesign") return 760;
+    if (n.type === "batchVoiceDesign") return 880;
     if (n.type === "batchVoiceClone" || n.type === "integratedStudio" || n.type === "gameVocal") return 660;
     if (n.type === "batchArtifact") return 440;
-    if (n.type === "voiceClone" || n.type === "voiceDesign") return 370;
+    if (n.type === "voiceClone" || n.type === "voiceDesign") return 360;
     if (n.type === "referenceAudio" || n.type === "audioMerge") return 340;
     return 340;
   };
 
   const getNodeH = (n: LayoutNodeInput): number => {
-    if (n.height && n.height > 50) return n.height;
+    if (n.height && n.height > 50) {
+      if (n.type === "batchVoiceClone" || n.type === "batchVoiceDesign") {
+        return Math.max(n.height, Math.max(460, 180 + (n.batchRows?.length || 1) * 75));
+      }
+      if (n.type === "integratedStudio") {
+        return Math.max(n.height, Math.max(640, 240 + (n.batchRows?.length || 1) * 75));
+      }
+      if (n.type === "gameVocal") return Math.max(n.height, 620);
+      if (n.type === "batchArtifact") return Math.max(n.height, 440);
+      return n.height;
+    }
     if (n.type === "artifact") return 145;
     if (n.type === "batchArtifact") return 440;
     if (n.type === "voiceClone" || n.type === "voiceDesign") return 380;
     if (n.type === "referenceAudio" || n.type === "audioMerge") return 220;
+    if (n.type === "batchVoiceDesign") return Math.max(760, 180 + (n.batchRows?.length || 1) * 75);
+    if (n.type === "batchVoiceClone") return Math.max(460, 180 + (n.batchRows?.length || 1) * 75);
+    if (n.type === "integratedStudio") return Math.max(640, 240 + (n.batchRows?.length || 1) * 75);
+    if (n.type === "gameVocal") return 620;
     return 220;
   };
 
@@ -588,16 +602,43 @@ export function computeSmartDagLayout(
         const genW = getNodeW(gen);
         const artStartX = genColX + genW + 60;
 
+        // 动态计算产物每行的起始 Y 坐标，确保无论产物卡片多高，行间距均严格保持至少 60px
+        const artRowsCount = Math.ceil(arts.length / 3);
+        const rowHeights: number[] = [];
+        for (let r = 0; r < artRowsCount; r++) {
+          const rowSlice = arts.slice(r * 3, r * 3 + 3);
+          const rH = Math.max(itemH, ...rowSlice.map(getNodeH));
+          rowHeights.push(rH);
+        }
+
+        const rowStartYs: number[] = [];
+        let currRowY = branchStartY;
+        for (let r = 0; r < artRowsCount; r++) {
+          rowStartYs.push(currRowY);
+          currRowY += rowHeights[r] + rowGap;
+        }
+
         arts.forEach((art, aIdx) => {
           const c = aIdx % 3;
           const r = Math.floor(aIdx / 3);
           const ax = artStartX + c * (itemW + colGap);
-          const ay = branchStartY + r * (itemH + rowGap);
+          const ay = rowStartYs[r];
           resultPositions.set(art.id, { x: ax, y: ay });
         });
 
-        const artRows = Math.ceil(arts.length / 3);
-        const artGridH = artRows > 0 ? (artRows - 1) * (itemH + rowGap) + itemH : 0;
+        const actualArtsBottomY =
+          artRowsCount > 0 ? rowStartYs[artRowsCount - 1] + rowHeights[artRowsCount - 1] : branchStartY;
+        let artGridH = actualArtsBottomY - branchStartY;
+
+        // 关键间距预留：若生成器配置了批量行 (batchRows)，即使尚未生成产物或仅生成了部分产物，
+        // 也必须预留完整产物网格所需高度，防止后续分支或生成器在整理排版时直接贴脸重叠！
+        const expectedCount = Math.max(arts.length, gen.batchRows?.length || 0);
+        const expectedRows = Math.ceil(expectedCount / 3);
+        if (expectedRows > artRowsCount) {
+          const plannedH = expectedRows > 0 ? (expectedRows - 1) * (itemH + rowGap) + itemH : 0;
+          artGridH = Math.max(artGridH, plannedH);
+        }
+
         const genBottomY = branchStartY + Math.max(getNodeH(gen), artGridH);
         if (genBottomY > branchMaxY) branchMaxY = genBottomY;
 
@@ -795,16 +836,39 @@ export function computeSmartDagLayout(
             const dsGenW = getNodeW(dsGen);
             const dsArtStartX = dsGenX + dsGenW + 60;
 
+            const dsArtRowsCount = Math.ceil(dsArts.length / 3);
+            const dsRowHeights: number[] = [];
+            for (let r = 0; r < dsArtRowsCount; r++) {
+              const rowSlice = dsArts.slice(r * 3, r * 3 + 3);
+              const rH = Math.max(dsItemH, ...rowSlice.map(getNodeH));
+              dsRowHeights.push(rH);
+            }
+
+            const dsRowStartYs: number[] = [];
+            let currDsRowY = dsGenY;
+            for (let r = 0; r < dsArtRowsCount; r++) {
+              dsRowStartYs.push(currDsRowY);
+              currDsRowY += dsRowHeights[r] + rowGap;
+            }
+
             dsArts.forEach((dart, daIdx) => {
               const c = daIdx % 3;
               const r = Math.floor(daIdx / 3);
               const dax = dsArtStartX + c * (dsItemW + colGap);
-              const day = dsGenY + r * (dsItemH + rowGap);
+              const day = dsRowStartYs[r];
               resultPositions.set(dart.id, { x: dax, y: day });
             });
 
-            const dsArtRows = Math.ceil(dsArts.length / 3);
-            const dsArtGridH = dsArtRows > 0 ? (dsArtRows - 1) * (dsItemH + rowGap) + dsItemH : 0;
+            const dsActualArtsBottomY =
+              dsArtRowsCount > 0 ? dsRowStartYs[dsArtRowsCount - 1] + dsRowHeights[dsArtRowsCount - 1] : dsGenY;
+            let dsArtGridH = dsActualArtsBottomY - dsGenY;
+            const dsExpectedCount = Math.max(dsArts.length, dsGen.batchRows?.length || 0);
+            const dsExpectedRows = Math.ceil(dsExpectedCount / 3);
+            if (dsExpectedRows > dsArtRowsCount) {
+              const dsPlannedH = dsExpectedRows > 0 ? (dsExpectedRows - 1) * (dsItemH + rowGap) + dsItemH : 0;
+              dsArtGridH = Math.max(dsArtGridH, dsPlannedH);
+            }
+
             const dsBottomY = dsGenY + Math.max(getNodeH(dsGen), dsArtGridH);
             prevBranchDownstreamArtifactsBottomY = dsBottomY;
             if (dsBottomY > branchMaxY) branchMaxY = dsBottomY;
@@ -842,9 +906,9 @@ export function computeSmartDagLayout(
           });
         }
 
-        // 下一主生成器分支在纵向错开
+        // 下一主生成器分支在纵向错开，严格取整个分支所有元素底部的最大值并加留白
         const branchGap = isBatch ? 160 : 80;
-        currentBranchY = genBottomY + branchGap;
+        currentBranchY = Math.max(genBottomY, branchMaxY) + branchGap;
         if (branchMaxY > blockMaxY) blockMaxY = branchMaxY;
       });
 
