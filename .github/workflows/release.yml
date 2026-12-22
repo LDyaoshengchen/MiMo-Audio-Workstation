@@ -1,0 +1,74 @@
+name: Windows release
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - id: version
+        shell: pwsh
+        run: |
+          $base = '0d163de41271cea2bcab9ba3cf0abfca7d413a35'
+          git merge-base --is-ancestor $base HEAD
+          if ($LASTEXITCODE) { throw "Cannot determine release lineage" }
+          $revision = 9 + [int](git rev-list --first-parent --count "$base..HEAD")
+          $version = "0.8.5.$revision"
+          $env:APP_VERSION = $version
+          node -e "const fs=require('fs'),p=require('./package.json'); if(!p.appVersion.startsWith('0.8.5.')) throw Error('Reset release series'); p.appVersion=process.env.APP_VERSION; fs.writeFileSync('package.json',JSON.stringify(p,null,2))"
+          "version=$version" >> $env:GITHUB_OUTPUT
+      - run: npm ci
+      - run: npm test
+      - run: npm run dist:installer
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - name: Inspect NSIS and portable contents
+        shell: pwsh
+        run: |
+          $v = '${{ steps.version.outputs.version }}'
+          $dir = (Get-Item "desktop-build/release-v$v-*").FullName
+          ./scripts/check-installer.ps1 -Directory $dir -Version $v
+          New-Item -ItemType Directory -Path assets
+          Copy-Item "$dir/*.exe","$dir/*.zip" assets/
+          if (Test-Path "docs/releases/v$v.md") { Copy-Item "docs/releases/v$v.md" assets/notes.md }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: assets/
+          retention-days: 3
+  publish:
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows
+      - name: Publish verified Windows assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.package.outputs.version }}
+        run: |
+          tag="v$VERSION"
+          args=(--generate-notes)
+          if [[ -f notes.md ]]; then args=(--notes-file notes.md); fi
+          if gh release view "$tag" >/dev/null 2>&1; then echo "Release already exists"; exit 1; fi
+          gh release create "$tag" --target "$GITHUB_SHA" --title "MiMo Audio Workstation $tag" "${args[@]}" MiMo-*.exe MiMo-*.zip
